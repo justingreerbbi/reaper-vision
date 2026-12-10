@@ -15,6 +15,7 @@ mod live;
 mod manager;
 mod media;
 mod native;
+mod osd;
 mod recorder;
 mod source;
 mod storage;
@@ -131,6 +132,13 @@ fn use_app_folder(config: &mut PathBuf) {
     }
     if let Ok(full) = std::path::absolute(&*config) {
         *config = full;
+    }
+    // Relative paths in the config (such as `recordings`) are beside it,
+    // also when the config was named with a full path from another folder.
+    if let Some(dir) = config.parent()
+        && std::env::set_current_dir(dir).is_ok()
+    {
+        tracing::debug!("working in {}", dir.display());
     }
 }
 

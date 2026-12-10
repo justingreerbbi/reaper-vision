@@ -18,11 +18,9 @@ pub enum Spec {
 /// Ask ffprobe what an RTSP stream carries.
 pub async fn probe_rtsp(ffmpeg: &str, url: &str) -> Option<StreamInfo> {
     let ffprobe = sibling_ffprobe(ffmpeg);
-    let args = crate::ffmpeg::args(&[
-        "-v",
-        "error",
-        "-rtsp_transport",
-        "tcp",
+    let mut args = crate::ffmpeg::args(&["-v", "error"]);
+    args.extend(transport_args(url));
+    args.extend(crate::ffmpeg::args(&[
         "-select_streams",
         "v:0",
         "-show_entries",
@@ -30,7 +28,7 @@ pub async fn probe_rtsp(ffmpeg: &str, url: &str) -> Option<StreamInfo> {
         "-of",
         "json",
         url,
-    ]);
+    ]));
     let output =
         tokio::task::spawn_blocking(move || crate::ffmpeg::command(&ffprobe).args(&args).output())
             .await
@@ -59,6 +57,17 @@ pub async fn probe_rtsp(ffmpeg: &str, url: &str) -> Option<StreamInfo> {
     })
 }
 
+/// RTSP over TCP is the reliable choice; ffmpeg refuses the option for any
+/// other kind of URL (HTTP, UDP, RTMP), which can then be used as-is.
+fn transport_args(url: &str) -> Vec<String> {
+    let lower = url.trim_start().to_ascii_lowercase();
+    if lower.starts_with("rtsp://") || lower.starts_with("rtsps://") {
+        crate::ffmpeg::args(&["-rtsp_transport", "tcp"])
+    } else {
+        Vec::new()
+    }
+}
+
 fn sibling_ffprobe(ffmpeg: &str) -> String {
     let lower = ffmpeg.to_lowercase();
     if let Some(pos) = lower.rfind("ffmpeg") {
@@ -84,14 +93,9 @@ pub async fn run(ffmpeg: &str, spec: &Spec, hub: &Arc<StreamHub>) -> Result<(), 
                 Codec::H264 => "h264_mp4toannexb,h264_metadata=aud=insert",
                 Codec::H265 => "hevc_mp4toannexb,hevc_metadata=aud=insert",
             };
-            let mut args = crate::ffmpeg::args(&[
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-rtsp_transport",
-                "tcp",
-                "-i",
-            ]);
+            let mut args = crate::ffmpeg::args(&["-hide_banner", "-loglevel", "error"]);
+            args.extend(transport_args(url));
+            args.push("-i".into());
             args.push(url.clone());
             args.extend(crate::ffmpeg::args(&[
                 "-an",

@@ -168,8 +168,42 @@ function toast(message, kind = '', onclick) {
     icon(kind === 'bad' ? 'warn' : kind === 'motion' ? 'motion' : kind === 'good' ? 'check' : 'info'),
     h('span', message));
   $('#toasts').append(el);
-  setTimeout(() => el.remove(), kind === 'bad' ? 7000 : 4000);
+  setTimeout(() => el.remove(), kind === 'bad' || onclick ? 7000 : 4000);
 }
+
+// ---------------------------------------------------------------- downloads
+
+/** Running inside the Reaper Vision app window rather than a browser. */
+const inApp = typeof window.ipc?.postMessage === 'function';
+const fileManager = /Mac/i.test(navigator.platform) ? 'Show in Finder' : /Win/i.test(navigator.platform) ? 'Show in folder' : 'Open folder';
+
+/**
+ * Download a file the server sends as an attachment. A hidden frame does the
+ * fetching, so an error never replaces the dashboard; it is shown as a toast.
+ */
+function download(url, busyMessage) {
+  if (busyMessage) toast(busyMessage);
+  const frame = h('iframe', { hidden: true, src: url + (url.includes('?') ? '&' : '?') + 't=' + Date.now() });
+  // A frame only loads when the server did not send a file: that is an error.
+  frame.onload = () => {
+    let message = 'Download failed';
+    try { message = JSON.parse(frame.contentDocument.body.innerText).error || message; } catch { /* not JSON */ }
+    toast(message, 'bad');
+    frame.remove();
+  };
+  document.body.append(frame);
+  setTimeout(() => frame.remove(), 120000);
+}
+
+/** The app window calls this when it has saved a file. */
+window.rvDownloaded = (r) => {
+  if (!r?.ok) { toast('Download failed', 'bad'); return; }
+  toast(`Saved ${r.name} to Downloads · ${fileManager}`, 'good',
+    () => reveal(r.path));
+};
+
+/** Show a saved file in Finder or Explorer (app window only). */
+function reveal(path) { window.ipc.postMessage(JSON.stringify({ reveal: path })); }
 
 // ---------------------------------------------------------------- state
 
@@ -430,8 +464,12 @@ function CameraView(root, [id]) {
   const recBtn = h('button.compact', { onclick: (e) => run(e.currentTarget, () => post(`/cameras/${esc(id)}/record`, { on: !c.manual_record })).then(refreshCameras) });
   const bar = h('div.stage-bar',
     hdBtn,
-    h('button.compact', { onclick: () => { location.href = `/api/cameras/${esc(id)}/snapshot.jpg?hd=true&download=true`; } }, icon('download'), 'Snapshot'),
-    h('button.compact', { onclick: (e) => run(e.currentTarget, () => post(`/cameras/${esc(id)}/snapshot/save`), 'Snapshot saved to recordings') }, icon('snap'), 'Save still'),
+    h('button.compact', { onclick: () => download(`/api/cameras/${esc(id)}/snapshot.jpg?hd=true&download=true`, 'Taking snapshot…') }, icon('download'), 'Snapshot'),
+    h('button.compact', { onclick: (e) => run(e.currentTarget, async () => {
+      const saved = await post(`/cameras/${esc(id)}/snapshot/save`);
+      if (inApp && saved.path) toast(`Still saved with the recordings · ${fileManager}`, 'good', () => reveal(saved.path));
+      else toast('Still saved with the recordings', 'good', () => window.open(saved.file, '_blank'));
+    }) }, icon('snap'), 'Save still'),
     recBtn,
     h('span.grow'),
     h('span.small.faint.mono', { id: 'stream-label' }),
@@ -565,12 +603,15 @@ function boundControls(store) {
         } });
       return h('label.slider', h('span', label), input, out);
     },
-    toggle(group, path, label, hint, { on = '1', off = '0' } = {}) {
+    toggle(group, path, label, hint, { on = '1', off = '0', also } = {}) {
       if (!store.has(group, path)) return null;
+      // A value that is neither on nor off is not a switch: leave it alone.
+      if (![on, off].includes(store.get(group, path))) return null;
       const input = h('input', { type: 'checkbox', checked: store.get(group, path) === on,
         onchange: async () => {
           input.disabled = true;
-          if (!await store.set(group, { [path]: input.checked ? on : off })) input.checked = store.get(group, path) === on;
+          const value = input.checked ? on : off;
+          if (!await store.set(group, { [path]: value, ...(also ? also(value) : {}) })) input.checked = store.get(group, path) === on;
           input.disabled = false;
         } });
       return h('label.switch-row', h('div.label', h('span', label), hint ? h('span.small.faint', hint) : null), input);
@@ -851,11 +892,39 @@ function settingsSections(c, store, ui, reload) {
     ui.toggle('image', 'InputAdvanceCfg.mirror', 'Mirror left to right'),
     store.has('image', 'InputAdvanceCfg.flip') ? h('p.small.faint', 'Camera mounted upside down? Switch on both.') : null));
 
+  // Positions come from their own endpoint: see src/osd.rs.
+  let positions = null;
+  const painters = [];
+  const readPositions = () => (positions ??= api(`/cameras/${esc(id)}/osd-position`));
+  const position = (overlay, tag, label) => {
+    if (!store.has('osd', tag + '.topLeftX')) return null;
+    const input = h('select', { disabled: true }, h('option', 'Reading…'));
+    const paint = (data) => {
+      const cur = data[overlay]?.position;
+      input.replaceChildren(...(cur ? [] : [h('option', { value: '', selected: true, disabled: true }, 'Custom')]),
+        ...data.positions.map((p) => h('option', { value: p, selected: p === cur }, p)));
+      input.disabled = false;
+    };
+    painters.push(paint);
+    readPositions().then(paint).catch(() => input.replaceChildren(h('option', 'Not available')));
+    input.onchange = async () => {
+      input.disabled = true;
+      const data = await run(null, () => post(`/cameras/${esc(id)}/osd-position`, { overlay, position: input.value }), `${label}: ${input.value}`);
+      // The camera may move the other overlay too: show both as it reports them.
+      if (data) { positions = Promise.resolve(data); painters.forEach((fn) => fn(data)); } else { positions = null; readPositions().then(paint); }
+      input.disabled = false;
+    };
+    return h('label.field', h('span', label), input);
+  };
   out.push(section('On-screen text & logo',
     ui.toggle('osd', 'OsdChannelName.enWatermark', 'Reolink logo', 'The watermark in the corner of the picture'),
     ui.toggle('osd', 'OsdChannelName.enable', 'Show camera name'),
     ui.text('osd', 'OsdChannelName.name', 'Name shown on the picture'),
+    position('name', 'OsdChannelName', 'Name position'),
     ui.toggle('osd', 'OsdDatetime.enable', 'Show date and time'),
+    position('time', 'OsdDatetime', 'Date and time position'),
+    ui.toggle('osd', 'OsdChannelName.enBgcolor', 'Dark background behind text', 'Easier to read on bright scenes'),
+
     ui.select('general', 'SystemGeneral.osdFormat', 'Date format', [['MDY', 'Month / Day / Year'], ['DMY', 'Day / Month / Year'], ['YMD', 'Year / Month / Day']]),
     ui.toggle('general', 'SystemGeneral.timeFormat', '12-hour clock')));
 
@@ -872,7 +941,12 @@ function settingsSections(c, store, ui, reload) {
   out.push(section('Exposure & light',
     ui.modeSelect('image', 'InputAdvanceCfg.PowerLineFrequency.', 'mode', 'Anti-flicker', [['50hz', '50 Hz lighting'], ['60hz', '60 Hz lighting'], ['outdoor', 'Outdoor']]),
     ui.modeSelect('image', 'InputAdvanceCfg.BLC.', 'mode', 'Backlight', [['backLight', 'Backlight compensation'], ['dynamicRange', 'Wide dynamic range']]),
-    ui.modeSelect('image', 'InputAdvanceCfg.nr3d.', 'value', 'Noise reduction', [['low', 'Low'], ['medium', 'Medium'], ['high', 'High']])));
+    ui.modeSelect('image', 'InputAdvanceCfg.nr3d.', 'value', 'Noise reduction', [['low', 'Low'], ['medium', 'Medium'], ['high', 'High']]),
+    ui.select('image', 'InputAdvanceCfg.Exposure.mode', 'Exposure', [['auto', 'Auto'], ['lownoise', 'Low noise (darker scenes)'], ['antismearing', 'Anti-smear (fast motion)']]),
+    ui.select('image', 'InputAdvanceCfg.Scene.mode', 'White balance', [['auto', 'Auto'], ['manual', 'Manual']]),
+    ...['Redgain', 'Bluegain'].map((k) => ui.slider('image', `InputAdvanceCfg.Scene.${k}.cur`, k === 'Redgain' ? 'Red gain (manual white balance)' : 'Blue gain (manual white balance)', {
+      min: Number(store.get('image', `InputAdvanceCfg.Scene.${k}.min`) || 0),
+      max: Number(store.get('image', `InputAdvanceCfg.Scene.${k}.max`) || 255) }))));
 
   out.push(encoderSection(store, ui, confirmRestart, restartNote));
 
@@ -896,7 +970,26 @@ function settingsSections(c, store, ui, reload) {
       max: Number(store.get('floodlight', 'FloodlightTask.brightness_max') || 100), show: (v) => v + '%' }),
     ui.select('floodlight', 'FloodlightTask.duration', 'Stay on for', [['30', '30 seconds'], ['60', '1 minute'], ['180', '3 minutes'], ['300', '5 minutes'], ['600', '10 minutes']])));
 
-  out.push(section('Sound', ui.slider('audio', 'audioCfg.volume', 'Speaker volume', { min: 0, max: 100, show: (v) => v + '%' })));
+  out.push(section('Sound',
+    ui.toggle('encoder', 'Compression.mainStream.audio', 'Record sound', 'Microphone audio in the video streams',
+      { also: (v) => (store.has('encoder', 'Compression.subStream.audio') ? { 'Compression.subStream.audio': v } : {}) }),
+    ui.slider('audio', 'audioCfg.volume', 'Speaker volume', { min: 0, max: 100, show: (v) => v + '%' })));
+
+  // What the camera does by itself: its own SD card and alerts.
+  const delays = arr(store.get('recordcfg', 'RecordCfg.timeList.time')).map(String);
+  out.push(section('Camera’s own recording (SD card)',
+    ui.toggle('record', 'Record.enable', 'Record to the camera’s SD card', 'Separate from recording in Reaper Vision'),
+    ui.toggle('recordcfg', 'RecordCfg.cycle', 'Overwrite the oldest when full'),
+    delays.length ? ui.select('recordcfg', 'RecordCfg.recordDelayTime', 'Keep recording after an event', delays.map((v) => [v, `${v} seconds`])) : null));
+
+  out.push(section('Alerts from the camera',
+    ui.toggle('push', 'PushTask.enable', 'Phone notifications', 'Sent by the Reolink app'),
+    ui.toggle('email', 'EmailTask.enable', 'Email alerts', 'Uses the email server set in the Reolink app'),
+    ui.toggle('ftp', 'FtpTask.enable', 'FTP upload'),
+    ui.toggle('alarmsound', 'AudioTask.enable', 'Sound the siren on detection'),
+    ui.toggle('pir', 'rfAlarmCfg.enable', 'PIR motion sensor', 'Heat sensor that helps detect people and animals'),
+    ui.slider('pir', 'rfAlarmCfg.sensiValue', 'PIR sensitivity', { min: 1, max: 100 }),
+    ui.toggle('pir', 'rfAlarmCfg.reduceFalseAlarm', 'Reduce false PIR alarms')));
 
   const g = (k) => store.get('general', 'SystemGeneral.' + k);
   const pad2 = (v) => String(v).padStart(2, '0');
@@ -978,10 +1071,20 @@ function encoderSection(store, ui, confirmRestart, restartNote) {
         return changes;
       } }) : null;
   const kbps = (v) => (Number(v) >= 1024 ? `${(Number(v) / 1024).toFixed(Number(v) % 1024 ? 1 : 0)} Mb/s` : `${v} kb/s`);
+  // Keyframe interval, as a multiple of the frame rate (Reolink's "I-frame interval").
+  const gop = (stream) => {
+    const min = Number(store.get('encoder', p(stream, 'gop.min'))), max = Number(store.get('encoder', p(stream, 'gop.max')));
+    if (!store.has('encoder', p(stream, 'gop.cur')) || !(max > min)) return null;
+    const choices = Array.from({ length: max - min + 1 }, (_, i) => String(min + i));
+    return ui.select('encoder', p(stream, 'gop.cur'), 'Keyframe interval', choices.map((v) => [v, `${v}× frame rate`]));
+  };
   const rows = (stream, cur, table) => [
     ui.select('encoder', p(stream, 'frame'), 'Frame rate', list(table, 'framerateTable', cur.frame).map((v) => [v, `${v} fps`])),
     ui.select('encoder', p(stream, 'bitRate'), 'Quality (bitrate)', list(table, 'bitrateTable', cur.bitRate).map((v) => [v, kbps(v)])),
     codecs(table).length > 1 ? ui.select('encoder', p(stream, 'videoEncType'), 'Compression', codecs(table).map((v) => [v, codecName(v)]), { confirm: confirmRestart }) : null,
+    ui.select('encoder', p(stream, 'encoderType'), 'Bitrate mode', [['cbr', 'Constant (steady quality)'], ['vbr', 'Variable (smaller files)']]),
+    ui.select('encoder', p(stream, 'encoderProfile'), 'Encoder profile', [['high', 'High'], ['main', 'Main'], ['base', 'Baseline']]),
+    gop(stream),
   ];
   return h('section', h('h3', 'Video streams'),
     h('div.small.muted', 'HD stream (recording and HD view)'),
@@ -1061,7 +1164,7 @@ function RecordingsView(root, _parts, params) {
         h('button.compact', { disabled: index >= clips.length - 1, onclick: () => { close(); player(index + 1); } }, icon('left'), 'Earlier'),
         h('button.compact', { disabled: index <= 0, onclick: () => { close(); player(index - 1); } }, 'Later', icon('right')),
         h('span.grow'),
-        h('a.button-link.compact', { href: r.video, download: '' }, icon('download'), 'Download'),
+        h('button.compact', { onclick: () => download(r.video + '?download=1', 'Downloading…') }, icon('download'), 'Download'),
         h('button.compact.danger', { onclick: async () => {
           if (!(await confirmBox('Delete this clip?', 'The file is removed from disk.', 'Delete'))) return;
           await run(null, () => post('/recordings/delete', { ids: [r.id] }), 'Clip deleted');

@@ -1028,12 +1028,11 @@ async fn ffmpeg_session(
 fn parse_services(doc: &str) -> Value {
     let mut out = serde_json::Map::new();
     for name in xml::SERVICES {
-        let enabled = xml::text(doc, &format!("{name}Enable"));
-        let port = xml::text(doc, &format!("{name}Port")).and_then(|p| p.parse::<u16>().ok());
+        let (enabled, port) = xml::service_state(doc, name);
         if enabled.is_some() || port.is_some() {
             out.insert(
                 name.to_string(),
-                json!({ "enabled": enabled.as_deref() == Some("1"), "port": port }),
+                json!({ "enabled": enabled == Some(true), "port": port }),
             );
         }
     }

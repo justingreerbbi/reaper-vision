@@ -148,9 +148,50 @@ pub fn zoom_to(channel: u8, position: u32) -> String {
 /// Network services a camera can switch on (Baichuan `ServerPort`).
 pub const SERVICES: [&str; 5] = ["http", "https", "rtsp", "rtmp", "onvif"];
 
-/// Copy a `ServerPort` document, changing the `<{name}Enable>` flags given.
+/// The per-service block newer firmware uses, e.g. `<HttpPort>` holding
+/// `<httpPort>80</httpPort><enable>0</enable>`.
+pub fn service_block(name: &str) -> String {
+    let mut chars = name.chars();
+    let first = chars
+        .next()
+        .map(|c| c.to_ascii_uppercase())
+        .unwrap_or_default();
+    format!("{first}{}Port", chars.as_str())
+}
+
+/// Whether a service is on, and its port, in either document layout.
+pub fn service_state(doc: &str, name: &str) -> (Option<bool>, Option<u16>) {
+    let port = text(doc, &format!("{name}Port")).and_then(|p| p.parse().ok());
+    if let Some(block) = all(doc, &service_block(name)).into_iter().next() {
+        return (text(block, "enable").map(|v| v == "1"), port);
+    }
+    (text(doc, &format!("{name}Enable")).map(|v| v == "1"), port)
+}
+
+/// Copy the services document, switching the services given on or off.
 /// Unknown fields are carried over untouched so the camera keeps its ports.
+///
+/// Older firmware keeps `<httpEnable>`-style flags inside `<ServerPort>`;
+/// newer firmware (v3.1, 2025) has one block per service with an `<enable>`.
 pub fn server_port(current: &str, changes: &[(&str, bool)]) -> Option<String> {
+    if changes
+        .iter()
+        .all(|(name, _)| current.contains(&format!("<{}", service_block(name))))
+    {
+        let start = current.find("<body>")? + "<body>".len();
+        let end = current.rfind("</body>")?;
+        let mut doc = current[start..end].trim_start_matches('\n').to_string();
+        for (name, on) in changes {
+            let block = service_block(name);
+            let a = doc.find(&format!("<{block}"))?;
+            let b = a + doc[a..].find(&format!("</{block}>"))?;
+            let rel = doc[a..b].find("<enable>")? + "<enable>".len();
+            let value_start = a + rel;
+            let value_end = value_start + doc[value_start..b].find("</enable>")?;
+            doc.replace_range(value_start..value_end, if *on { "1" } else { "0" });
+        }
+        return Some(wrap(&doc));
+    }
     let start = current.find("<ServerPort")?;
     let end = current.find("</ServerPort>")? + "</ServerPort>".len();
     let mut doc = current[start..end].to_string();
@@ -202,6 +243,18 @@ mod tests {
         assert!(out.contains("<httpPort>80</httpPort>"));
         assert!(out.contains("<mediaPort>9000</mediaPort>"));
         assert!(server_port(xml, &[("onvif", true)]).is_none());
+    }
+
+    #[test]
+    fn per_service_blocks() {
+        let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n<body>\n<ServerPort version=\"1.1\">\n<serverPort>9000</serverPort>\n<enable>1</enable>\n</ServerPort>\n<HttpPort version=\"1.1\">\n<httpPort>80</httpPort>\n<enable>0</enable>\n</HttpPort>\n<RtspPort version=\"1.1\">\n<rtspPort>554</rtspPort>\n<enable>1</enable>\n</RtspPort>\n</body>\n";
+        assert_eq!(service_state(xml, "http"), (Some(false), Some(80)));
+        assert_eq!(service_state(xml, "rtsp"), (Some(true), Some(554)));
+        let out = server_port(xml, &[("http", true)]).unwrap();
+        assert_eq!(service_state(&out, "http"), (Some(true), Some(80)));
+        assert_eq!(service_state(&out, "rtsp"), (Some(true), Some(554)));
+        // The Baichuan port block is untouched.
+        assert!(out.contains("<serverPort>9000</serverPort>\n<enable>1</enable>"));
     }
 
     #[test]

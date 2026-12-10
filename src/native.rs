@@ -30,7 +30,9 @@ const fn group(key: &'static str, get: u32, set: Option<u32>, channel: bool) -> 
     }
 }
 
-pub const GROUPS: [Group; 13] = [
+/// Message ids from captures in the neolink dissector and the reolink_aio
+/// library. Note the alarm-action groups read with the higher id.
+pub const GROUPS: [Group; 20] = [
     group("image", 26, Some(25), true),
     group("osd", 44, Some(45), true),
     group("encoder", 56, Some(57), true),
@@ -41,6 +43,16 @@ pub const GROUPS: [Group; 13] = [
     group("motion", 46, Some(47), true),
     group("ai", 299, Some(300), true),
     group("general", 104, Some(105), false),
+    // The camera's own SD-card recording.
+    group("recordcfg", 54, Some(55), true),
+    group("record", 81, Some(82), true),
+    // PIR motion sensor (battery and some floodlight models).
+    group("pir", 212, Some(213), true),
+    // What the camera itself does on an alarm.
+    group("push", 219, Some(218), true),
+    group("email", 217, Some(216), true),
+    group("ftp", 70, Some(71), true),
+    group("alarmsound", 232, Some(231), true),
     group("network", 76, None, false),
     group("streams", 146, None, false),
     group("support", 199, None, false),
@@ -145,8 +157,11 @@ impl Camera {
     pub async fn settings_all(&self) -> ControlResult<Value> {
         let conn = self.require_bc()?;
         let mut groups = Map::new();
-        for group in &GROUPS {
-            match read(&conn, group).await {
+        // Ask for every group at once: a camera that lacks one may be slow to say so.
+        let replies =
+            futures_util::future::join_all(GROUPS.iter().map(|group| read(&conn, group))).await;
+        for (group, reply) in GROUPS.iter().zip(replies) {
+            match reply {
                 Ok(node) => {
                     groups.insert(group.key.to_string(), node.to_json());
                 }

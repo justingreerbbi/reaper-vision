@@ -1,13 +1,14 @@
 //! The desktop app: the dashboard in its own window, with the server running
 //! inside the same process. Closing the window stops everything cleanly.
 
-use std::path::PathBuf;
-use std::sync::mpsc;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoop};
+use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::WindowBuilder;
 use wry::{WebContext, WebViewBuilder};
 
@@ -41,7 +42,8 @@ pub fn run(config: PathBuf, bind: Option<String>) -> anyhow::Result<()> {
         }
     };
 
-    let event_loop = EventLoop::new();
+    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
     let builder = WindowBuilder::new()
         .with_title("Reaper Vision")
         .with_inner_size(LogicalSize::new(1440.0, 900.0))
@@ -57,6 +59,8 @@ pub fn run(config: PathBuf, bind: Option<String>) -> anyhow::Result<()> {
     let webview = WebViewBuilder::new_with_web_context(&mut context)
         .with_background_color((5, 5, 5, 255))
         .with_devtools(cfg!(debug_assertions));
+    let downloads = Downloads::default();
+    let webview = downloads.attach(webview, proxy);
     let webview = match &page {
         Page::Url(url) => webview.with_url(url),
         Page::Error(error) => webview.with_html(error_page(error)),
@@ -82,6 +86,13 @@ pub fn run(config: PathBuf, bind: Option<String>) -> anyhow::Result<()> {
                 window.set_visible(false);
                 *control_flow = ControlFlow::Exit;
             }
+            Event::UserEvent(UserEvent::Download(report)) => {
+                let script = format!(
+                    "window.rvDownloaded && window.rvDownloaded({})",
+                    serde_json::to_string(&report).unwrap_or_else(|_| "{}".into())
+                );
+                let _ = webview.evaluate_script(&script);
+            }
             Event::LoopDestroyed => {
                 // Let recordings close cleanly before the process ends.
                 if let Some(stop) = stop.take() {
@@ -92,6 +103,80 @@ pub fn run(config: PathBuf, bind: Option<String>) -> anyhow::Result<()> {
             _ => {}
         }
     })
+}
+
+enum UserEvent {
+    Download(serde_json::Value),
+}
+
+/// Files the window saves: snapshots and recordings go to the Downloads
+/// folder, and the page hears when each one is done so it can say where.
+#[derive(Clone, Default)]
+struct Downloads {
+    /// Where each download in progress is being written, by URL.
+    pending: Arc<Mutex<HashMap<String, PathBuf>>>,
+}
+
+impl Downloads {
+    fn attach<'a>(
+        &self,
+        builder: WebViewBuilder<'a>,
+        proxy: tao::event_loop::EventLoopProxy<UserEvent>,
+    ) -> WebViewBuilder<'a> {
+        let started = self.clone();
+        let done = self.clone();
+        builder
+            .with_download_started_handler(move |url, path| {
+                started.pending.lock().unwrap().insert(url, path.clone());
+                true
+            })
+            .with_download_completed_handler(move |url, path, ok| {
+                let path = path.or_else(|| done.pending.lock().unwrap().remove(&url));
+                let report = match path {
+                    Some(path) if ok => {
+                        serde_json::json!({
+                            "ok": true,
+                            "name": path.file_name().map(|n| n.to_string_lossy().into_owned()),
+                            "path": path.display().to_string(),
+                        })
+                    }
+                    _ => serde_json::json!({ "ok": false }),
+                };
+                let _ = proxy.send_event(UserEvent::Download(report));
+            })
+            .with_ipc_handler(move |request| {
+                let Ok(message) = serde_json::from_str::<serde_json::Value>(request.body()) else {
+                    return;
+                };
+                if let Some(path) = message.get("reveal").and_then(|p| p.as_str()) {
+                    // Only selects the file in a file manager window: it is never opened.
+                    let path = PathBuf::from(path);
+                    if path.is_absolute() && path.exists() {
+                        show_in_file_manager(&path);
+                    }
+                }
+            })
+    }
+}
+
+/// Open the file manager with the file selected.
+fn show_in_file_manager(path: &Path) {
+    #[cfg(target_os = "macos")]
+    let result = std::process::Command::new("open")
+        .arg("-R")
+        .arg(path)
+        .spawn();
+    #[cfg(windows)]
+    let result = std::process::Command::new("explorer")
+        .arg(format!("/select,{}", path.display()))
+        .spawn();
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let result = std::process::Command::new("xdg-open")
+        .arg(path.parent().unwrap_or(path))
+        .spawn();
+    if let Err(err) = result {
+        tracing::warn!("could not open the file manager: {err}");
+    }
 }
 
 enum Page {

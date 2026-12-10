@@ -71,6 +71,10 @@ pub fn router(manager: Arc<Manager>, ffmpeg_version: Option<String>, bind: Strin
         .route("/cameras/{id}/native", get(native_all))
         .route("/cameras/{id}/native/sync-time", post(native_sync_time))
         .route(
+            "/cameras/{id}/osd-position",
+            get(osd_positions).post(set_osd_position),
+        )
+        .route(
             "/cameras/{id}/native/{group}",
             get(native_group).post(native_apply),
         )
@@ -87,7 +91,12 @@ pub fn router(manager: Arc<Manager>, ffmpeg_version: Option<String>, bind: Strin
 
     let protected = Router::new()
         .nest("/api", api)
-        .nest_service("/media", ServeDir::new(storage_root))
+        .nest_service(
+            "/media",
+            Router::new()
+                .fallback_service(ServeDir::new(storage_root))
+                .layer(middleware::from_fn(media_download)),
+        )
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),
             require_login,
@@ -134,6 +143,32 @@ pub fn router(manager: Arc<Manager>, ffmpeg_version: Option<String>, bind: Strin
         .route("/api/logout", post(logout))
         .merge(protected)
         .with_state(state)
+}
+
+/// `/media/…?download=1` is sent as an attachment, so it is saved rather
+/// than shown, the same way in a browser and in the app window.
+async fn media_download(request: Request, next: Next) -> Response {
+    let download = request.uri().query().is_some_and(|q| {
+        q.split('&')
+            .any(|p| p == "download=1" || p == "download=true")
+    });
+    let name = request
+        .uri()
+        .path()
+        .rsplit('/')
+        .next()
+        .unwrap_or("recording")
+        .replace(['"', '\\'], "");
+    let mut response = next.run(request).await;
+    if download
+        && response.status().is_success()
+        && let Ok(value) = HeaderValue::from_str(&format!("attachment; filename=\"{name}\""))
+    {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_DISPOSITION, value);
+    }
+    response
 }
 
 async fn index() -> Response {
@@ -570,7 +605,12 @@ async fn save_snapshot(State(state): Shared, Path(id): Path<String>) -> ApiResul
         "Snapshot saved",
         json!({ "file": format!("/media/{rel}") }),
     );
-    Ok(Json(json!({ "ok": true, "file": format!("/media/{rel}") })))
+    let absolute = std::fs::canonicalize(&path).unwrap_or(path);
+    Ok(Json(json!({
+        "ok": true,
+        "file": format!("/media/{rel}"),
+        "path": absolute.display().to_string().trim_start_matches(r"\\?\").to_string(),
+    })))
 }
 
 #[derive(Deserialize)]
@@ -748,6 +788,44 @@ async fn native_apply(
 
 async fn native_sync_time(State(state): Shared, Path(id): Path<String>) -> ApiResult {
     Ok(Json(camera(&state, &id).await?.sync_time().await?))
+}
+
+async fn osd_positions(State(state): Shared, Path(id): Path<String>) -> ApiResult {
+    Ok(Json(camera(&state, &id).await?.osd_positions().await?))
+}
+
+#[derive(Deserialize)]
+struct OsdPositionRequest {
+    /// "name" or "time".
+    overlay: String,
+    /// One of `osd::POSITIONS`.
+    position: String,
+}
+
+async fn set_osd_position(
+    State(state): Shared,
+    Path(id): Path<String>,
+    Json(r): Json<OsdPositionRequest>,
+) -> ApiResult {
+    let overlay = crate::osd::Overlay::parse(&r.overlay)
+        .ok_or_else(|| ApiError::bad(format!("Unknown overlay {}", r.overlay)))?;
+    let cam = camera(&state, &id).await?;
+    let result = cam.set_osd_position(overlay, &r.position).await?;
+    state.manager.events.emit(
+        "settings",
+        Some(&id),
+        format!(
+            "{} moved to {}",
+            if r.overlay == "name" {
+                "Camera name"
+            } else {
+                "Date and time"
+            },
+            r.position
+        ),
+        json!({}),
+    );
+    Ok(Json(result))
 }
 
 // ---- settings over the HTTP API (optional, legacy) ------------------------
