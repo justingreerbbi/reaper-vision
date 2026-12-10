@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Reaper Vision</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #14160f;
+      --panel: #1d2116;
+      --line: #34392a;
+      --text: #f2efe2;
+      --muted: #a39e86;
+      --amber: #e2a23a;
+      --amber-ink: #2a1c05;
+      --ok: #b6d37a;
+      --bad: #e07a55;
+      --stage: #070806;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background:
+        radial-gradient(900px 420px at 10% -10%, rgba(226, 162, 58, 0.14), transparent 60%),
+        var(--bg);
+      color: var(--text);
+      font: 16px/1.4 "Segoe UI", sans-serif;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      padding: 18px 22px 8px;
+    }
+    .brand {
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      font-size: 13px;
+    }
+    .brand span { color: var(--amber); }
+    .pill {
+      margin-left: auto;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      padding: 4px 10px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .pill.ok { color: var(--ok); border-color: #4d5c32; }
+    .pill.bad { color: var(--bad); border-color: #6a3b2c; }
+    main {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 300px;
+      gap: 18px;
+      padding: 12px 22px 28px;
+    }
+    .stage {
+      position: relative;
+      background: var(--stage);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      overflow: hidden;
+      aspect-ratio: 16 / 9;
+      min-height: 240px;
+    }
+    .stage img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+      background: var(--stage);
+    }
+    .overlay, .hud {
+      position: absolute;
+      left: 0;
+      right: 0;
+    }
+    .overlay {
+      inset: 0;
+      display: grid;
+      place-items: center;
+      color: var(--muted);
+      background: rgba(7, 8, 6, 0.72);
+      text-align: center;
+      padding: 24px;
+    }
+    .hud {
+      top: 0;
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 12px;
+      font-size: 12px;
+      letter-spacing: 0.04em;
+      color: #f7f3e4;
+      text-shadow: 0 1px 2px #000;
+      pointer-events: none;
+    }
+    aside {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 16px;
+    }
+    h1 {
+      margin: 0 0 4px;
+      font-size: 22px;
+      font-weight: 650;
+    }
+    .host, .hint, .meta {
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .host { margin-bottom: 18px; }
+    .pad {
+      display: grid;
+      grid-template-columns: repeat(3, 72px);
+      grid-template-areas:
+        ". up ."
+        "left stop right"
+        ". down .";
+      gap: 8px;
+      justify-content: center;
+      margin: 8px 0 18px;
+      touch-action: none;
+    }
+    button {
+      border: 1px solid var(--line);
+      background: #272c1e;
+      color: var(--text);
+      border-radius: 8px;
+      font: inherit;
+      cursor: pointer;
+    }
+    button:hover { border-color: var(--amber); }
+    button:active, button.held { background: var(--amber); color: var(--amber-ink); }
+    button:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+    .pad button { height: 72px; font-size: 22px; }
+    .pad [data-op="Up"] { grid-area: up; }
+    .pad [data-op="Left"] { grid-area: left; }
+    .pad [data-op="Stop"] { grid-area: stop; font-size: 13px; letter-spacing: 0.08em; }
+    .pad [data-op="Right"] { grid-area: right; }
+    .pad [data-op="Down"] { grid-area: down; }
+    label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 8px; }
+    input[type="range"] { width: 100%; accent-color: var(--amber); }
+    .wide {
+      width: 100%;
+      margin-top: 14px;
+      padding: 12px 14px;
+    }
+    .wide.on { background: var(--amber); color: var(--amber-ink); border-color: var(--amber); }
+    .meta { margin-top: 16px; }
+    #notice {
+      min-height: 1.2em;
+      margin-top: 10px;
+      color: var(--bad);
+      font-size: 13px;
+    }
+    @media (max-width: 800px) {
+      header { padding-inline: 14px; }
+      main { grid-template-columns: 1fr; padding-inline: 14px; }
+      aside { order: 2; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">REAPER <span>VISION</span></div>
+    <div id="pill" class="pill">Connecting</div>
+  </header>
+  <main>
+    <section class="stage">
+      <img id="live" alt="Live view from the Reolink camera">
+      <div class="hud">
+        <span id="cam-name">Camera</span>
+        <span id="clock"></span>
+      </div>
+      <div id="overlay" class="overlay">Waiting for the first frame…</div>
+    </section>
+    <aside>
+      <h1 id="title">Camera</h1>
+      <div id="host" class="host"></div>
+      <label for="speed">Pan / tilt speed <span id="speed-value">24</span></label>
+      <input id="speed" type="range" min="1" max="64" value="24">
+      <div class="pad" id="pad">
+        <button type="button" data-op="Up" aria-label="Tilt up">↑</button>
+        <button type="button" data-op="Left" aria-label="Pan left">←</button>
+        <button type="button" data-op="Stop" aria-label="Stop moving">Stop</button>
+        <button type="button" data-op="Right" aria-label="Pan right">→</button>
+        <button type="button" data-op="Down" aria-label="Tilt down">↓</button>
+      </div>
+      <p class="hint">Hold a direction, or use the arrow keys. Release to stop.</p>
+      <button type="button" class="wide" id="light">Spotlight off</button>
+      <p class="meta" id="stream"></p>
+      <p id="notice" role="status"></p>
+    </aside>
+  </main>
+  <script>
+    const live = document.querySelector("#live");
+    const overlay = document.querySelector("#overlay");
+    const notice = document.querySelector("#notice");
+    const speed = document.querySelector("#speed");
+    const light = document.querySelector("#light");
+    let lightOn = false;
+    let moving = null;
+
+    function say(text) {
+      notice.textContent = text || "";
+    }
+
+    async function command(url, body) {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (!response.ok) {
+        say(await response.text());
+        return false;
+      }
+      say("");
+      return true;
+    }
+
+    function ptz(op) {
+      return command("/api/ptz", { op, speed: Number(speed.value) });
+    }
+
+    speed.addEventListener("input", () => {
+      document.querySelector("#speed-value").textContent = speed.value;
+    });
+
+    document.querySelectorAll(".pad button").forEach((button) => {
+      button.addEventListener("pointerdown", (event) => {
+        event.preventDefault();
+        button.setPointerCapture(event.pointerId);
+        moving = button;
+        button.classList.add("held");
+        ptz(button.dataset.op);
+      });
+      const release = () => {
+        if (moving !== button) return;
+        button.classList.remove("held");
+        moving = null;
+        if (button.dataset.op !== "Stop") ptz("Stop");
+      };
+      button.addEventListener("pointerup", release);
+      button.addEventListener("pointercancel", release);
+    });
+
+    const keys = { ArrowLeft: "Left", ArrowRight: "Right", ArrowUp: "Up", ArrowDown: "Down" };
+    const held = new Set();
+    window.addEventListener("keydown", (event) => {
+      const op = keys[event.key];
+      if (!op || event.repeat || held.has(op)) return;
+      held.add(op);
+      event.preventDefault();
+      ptz(op);
+    });
+    window.addEventListener("keyup", (event) => {
+      const op = keys[event.key];
+      if (!op) return;
+      held.delete(op);
+      ptz("Stop");
+    });
+
+    light.addEventListener("click", async () => {
+      const next = !lightOn;
+      const ok = await command("/api/light", { on: next });
+      if (!ok) return;
+      lightOn = next;
+      light.classList.toggle("on", lightOn);
+      light.textContent = lightOn ? "Spotlight on" : "Spotlight off";
+    });
+
+    function tickClock() {
+      document.querySelector("#clock").textContent = new Date().toLocaleString([], {
+        hour: "numeric", minute: "2-digit", second: "2-digit", weekday: "short",
+      });
+    }
+    tickClock();
+    setInterval(tickClock, 1000);
+
+    async function refreshStatus() {
+      try {
+        const state = await fetch("/api/status").then((response) => response.json());
+        document.querySelector("#title").textContent = state.name;
+        document.querySelector("#cam-name").textContent = state.name;
+        document.querySelector("#host").textContent = state.host;
+        document.querySelector("#stream").textContent = state.stream + (state.frames ? " · " + state.frames + " frames" : "");
+        const pill = document.querySelector("#pill");
+        pill.textContent = state.connected ? "Live" : state.message;
+        pill.className = "pill " + (state.connected ? "ok" : "bad");
+        if (!state.connected) overlay.hidden = false;
+      } catch (err) {
+        say("The portal is not responding.");
+      }
+    }
+    refreshStatus();
+    setInterval(refreshStatus, 1000);
+
+    let failures = 0;
+    function useStream() {
+      live.src = "/stream.mjpg?t=" + Date.now();
+    }
+    function useSnapshots() {
+      const pull = () => {
+        live.src = "/snapshot.jpg?t=" + Date.now();
+      };
+      pull();
+      setInterval(pull, 200);
+    }
+    live.addEventListener("load", () => {
+      failures = 0;
+      overlay.hidden = true;
+    });
+    live.addEventListener("error", () => {
+      overlay.hidden = false;
+      if (failures >= 3) return;
+      failures += 1;
+      if (failures === 3) useSnapshots();
+      else setTimeout(useStream, 1200);
+    });
+    useStream();
+  </script>
+</body>
+</html>

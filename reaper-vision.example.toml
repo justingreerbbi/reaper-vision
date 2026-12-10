@@ -1,0 +1,25 @@
+# Copy to reaper-vision.toml, or just start Reaper Vision and use the dashboard.
+
+[server]
+bind = "127.0.0.1:8787"   # use 0.0.0.0:8787 to reach it from other devices (set a password!)
+password = ""
+ffmpeg = "ffmpeg"
+
+[storage]
+path = "recordings"
+retention_days = 14
+max_gb = 0.0
+segment_minutes = 10
+
+[[camera]]
+name = "Front Door"
+kind = "baichuan"
+host = "192.168.1.50"
+port = 9000
+channel = 0
+username = "admin"
+password = "change-me"
+record_mode = "motion"
+record_stream = "main"
+pre_roll_secs = 5
+post_roll_secs = 20

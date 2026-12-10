@@ -1,0 +1,8 @@
+/target
+
+# Local data: contains camera passwords and footage
+reaper-vision.toml
+reaper-vision.toml.tmp
+events.jsonl
+/recordings
+*.log

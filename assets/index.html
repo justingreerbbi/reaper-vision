@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#050505">
+  <title>Reaper Vision</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <div id="login" class="session-page" hidden>
+    <main>
+      <img src="/logo.svg" width="48" height="48" alt="">
+      <h1>Reaper Vision</h1>
+      <p class="muted">This dashboard is protected. Enter its password.</p>
+      <form id="login-form" class="stack">
+        <input id="login-password" type="password" autocomplete="current-password" placeholder="Password" required>
+        <button class="primary" type="submit">Sign in</button>
+        <p id="login-error" class="error-text" hidden></p>
+      </form>
+    </main>
+  </div>
+
+  <div id="app" class="shell" hidden>
+    <nav class="rail" aria-label="Main">
+      <a class="rail-brand" href="#/live" title="Reaper Vision"><img src="/logo.svg" width="36" height="36" alt="Reaper Vision"></a>
+      <a class="rail-item" href="#/live" data-view="live"><span class="rail-icon" data-icon="grid"></span><span>Live</span></a>
+      <a class="rail-item" href="#/recordings" data-view="recordings"><span class="rail-icon" data-icon="film"></span><span>Recordings</span></a>
+      <a class="rail-item" href="#/events" data-view="events"><span class="rail-icon" data-icon="bell"></span><span>Events</span></a>
+      <a class="rail-item" href="#/cameras" data-view="cameras"><span class="rail-icon" data-icon="camera"></span><span>Cameras</span></a>
+      <a class="rail-item" href="#/settings" data-view="settings"><span class="rail-icon" data-icon="sliders"></span><span>Settings</span></a>
+      <span class="rail-spacer"></span>
+      <span id="conn-dot" class="conn-dot" title="Connecting to server"></span>
+    </nav>
+    <main id="view" class="view" tabindex="-1"></main>
+  </div>
+
+  <div id="modal-root"></div>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
